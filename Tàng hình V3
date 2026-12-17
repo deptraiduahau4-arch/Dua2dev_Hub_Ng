@@ -1,0 +1,1123 @@
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local CoreGui = game:GetService("CoreGui")
+local HttpService = game:GetService("HttpService")
+local SoundService = game:GetService("SoundService")
+local plr = Players.LocalPlayer
+
+if not plr then return end
+
+local SOUND_ID = "rbxassetid://942127495"
+local GUI_NAME = "Dua2devInvisMini"
+local SETTINGS_FILE = "Dua2devInvisV3.json"
+local UI_ANIM_SPEED = 0.22
+local MENU_W = 184
+local FULL_H = 200
+local MINI_H = 30
+
+local guiParent: Instance = (gethui and gethui()) or CoreGui
+
+if _G.Dua2devInvisCleanup then
+    pcall(_G.Dua2devInvisCleanup)
+end
+for _, container in ipairs({CoreGui, guiParent, plr:FindFirstChildOfClass("PlayerGui")}) do
+    if container then
+        local oldGui = container:FindFirstChild(GUI_NAME)
+        if oldGui then pcall(function() oldGui:Destroy() end) end
+    end
+end
+
+local conns: {RBXScriptConnection} = {}
+local function TrackConn(c: RBXScriptConnection)
+    conns[#conns + 1] = c
+    return c
+end
+
+local function randName()
+    local t = {}
+    for i = 1, 8 do t[i] = string.char(math.random(97, 122)) end
+    return table.concat(t)
+end
+
+local env = (getgenv and getgenv()) or _G
+local OFFSET = tonumber(env.Dua2devInvisDistance) or 50000
+local MOVE_TIME = 0.12
+local RESTORE_DELAY = 0.25
+local FADE_LEVELS = {0.45, 0.65, 0.80, 1}
+
+local SFX_MODES: {{[string]: any}} = {
+    {name = "TẮT"},
+    {name = "MÉO", dist = 0.92},
+    {name = "CHUỘT", pitch = 1.8},
+    {name = "TRẦM", pitch = 0.6},
+    {name = "VỌNG", reverb = true},
+    {name = "QUÁI", dist = 0.7, pitch = 0.55, reverb = true},
+}
+
+local THEMES: {{name: string, color: Color3}} = {
+    {name = "ĐỎ", color = Color3.fromRGB(255, 0, 0)},
+    {name = "XANH", color = Color3.fromRGB(0, 140, 255)},
+    {name = "TÍM", color = Color3.fromRGB(170, 60, 255)},
+    {name = "LỤC", color = Color3.fromRGB(0, 220, 110)},
+    {name = "HỒNG", color = Color3.fromRGB(255, 60, 170)},
+}
+
+local function loadSettings(): {[string]: any}
+    local ok, result = pcall(function()
+        if isfile and readfile and isfile(SETTINGS_FILE) then
+            return HttpService:JSONDecode(readfile(SETTINGS_FILE))
+        end
+        return nil
+    end)
+    if ok and type(result) == "table" then return result end
+    return {}
+end
+
+local settings = loadSettings()
+local fadeIndex = math.clamp(math.floor(tonumber(settings.fade) or 3), 1, #FADE_LEVELS)
+local sfxIndex = math.clamp(math.floor(tonumber(settings.sfx) or 1), 1, #SFX_MODES)
+local themeIndex = math.clamp(math.floor(tonumber(settings.theme) or 1), 1, #THEMES)
+local collapsed = settings.collapsed == true
+local autoStart = settings.autoStart == true
+local beepOn = settings.beep ~= false
+local posX: number? = tonumber(settings.posX)
+local posY: number? = tonumber(settings.posY)
+local FADE = FADE_LEVELS[fadeIndex]
+
+local function saveSettings()
+    pcall(function()
+        if writefile then
+            writefile(SETTINGS_FILE, HttpService:JSONEncode({
+                fade = fadeIndex,
+                sfx = sfxIndex,
+                theme = themeIndex,
+                collapsed = collapsed,
+                autoStart = autoStart,
+                beep = beepOn,
+                posX = posX,
+                posY = posY,
+            }))
+        end
+    end)
+end
+
+local invisOn = false
+local noclipOn = false
+local menuHidden = false
+local destroyed = false
+local toggleToken = 0
+local lastToggle = 0
+local OriginalProperties: {[Instance]: {[string]: any}} = {}
+local NoclipOriginal: {[BasePart]: boolean} = {}
+local GhostSeat: Seat? = nil
+local GhostWeld: Weld? = nil
+local BodyObjects: {Instance} = {}
+local RestoreTask: thread? = nil
+local activeTween: Tween? = nil
+local descConn: RBXScriptConnection? = nil
+local diedConn: RBXScriptConnection? = nil
+local noclipConn: RBXScriptConnection? = nil
+local inFlight = false
+local savedCF: CFrame? = nil
+local extraFocusPart: BasePart? = nil
+local extraFocusSupported: boolean? = nil
+local applyActiveToken: number? = nil
+local reapplyTries = 0
+local lastReapply = 0
+
+local function scaleColor(c: Color3, k: number): Color3
+    return Color3.new(c.R * k, c.G * k, c.B * k)
+end
+
+local function lightenColor(c: Color3, k: number): Color3
+    return c:Lerp(Color3.new(1, 1, 1), k)
+end
+
+local accent = THEMES[themeIndex].color
+local offBtnColor = scaleColor(accent, 0.27)
+local onBtnColor = scaleColor(accent, 0.59)
+local pressColor = scaleColor(accent, 0.35)
+local accentStrokes: {UIStroke} = {}
+
+local function makeCorner(obj: Instance, radius: number?)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, radius or 10)
+    c.Parent = obj
+    return c
+end
+
+local function makeStroke(obj: Instance, thickness: number?, transparency: number?, color: Color3?)
+    local s = Instance.new("UIStroke")
+    s.Thickness = thickness or 1
+    s.Transparency = transparency or 0
+    s.Color = color or Color3.fromRGB(255, 255, 255)
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Parent = obj
+    return s
+end
+
+local function makeAccentStroke(obj: Instance, thickness: number?, transparency: number?)
+    local s = makeStroke(obj, thickness, transparency, accent)
+    accentStrokes[#accentStrokes + 1] = s
+    return s
+end
+
+local function makeGradient(obj: Instance, sequence: ColorSequence, rotation: number?)
+    local g = Instance.new("UIGradient")
+    g.Color = sequence
+    g.Rotation = rotation or 0
+    g.Parent = obj
+    return g
+end
+
+local function styleText(obj: TextLabel | TextButton)
+    obj.TextColor3 = Color3.fromRGB(255, 242, 242)
+    obj.Font = Enum.Font.GothamBlack
+    return makeGradient(obj, ColorSequence.new(Color3.new(1, 1, 1)), 0)
+end
+
+local function playTween(obj: Instance, info: TweenInfo, props: {[string]: any})
+    local ok, tween = pcall(function() return TweenService:Create(obj, info, props) end)
+    if ok and tween then tween:Play() end
+end
+
+local sg = Instance.new("ScreenGui")
+sg.Name = GUI_NAME
+sg.ResetOnSpawn = false
+sg.DisplayOrder = 999999
+sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+sg.Parent = guiParent
+
+local Main = Instance.new("Frame")
+Main.Name = "Main"
+Main.Size = UDim2.fromOffset(MENU_W, collapsed and MINI_H or FULL_H)
+if posX and posY then
+    Main.Position = UDim2.fromOffset(posX, posY)
+else
+    Main.Position = UDim2.new(1, -198, 0.12, 0)
+end
+Main.BackgroundColor3 = Color3.fromRGB(16, 16, 18)
+Main.BackgroundTransparency = 0.12
+Main.BorderSizePixel = 0
+Main.Active = true
+Main.Draggable = true
+Main.ZIndex = 1
+Main.Parent = sg
+makeCorner(Main, 14)
+makeAccentStroke(Main, 1.5, 0.12)
+local mainGrad = makeGradient(Main, ColorSequence.new(Color3.new(0, 0, 0)), 25)
+mainGrad.Transparency = NumberSequence.new({
+    NumberSequenceKeypoint.new(0, 0.08),
+    NumberSequenceKeypoint.new(1, 0.03),
+})
+
+local glow = Instance.new("ImageLabel")
+glow.Name = "Glow"
+glow.BackgroundTransparency = 1
+glow.Size = UDim2.new(1, 30, 1, 30)
+glow.Position = UDim2.new(0, -15, 0, -15)
+glow.Image = "rbxassetid://5028857084"
+glow.ImageColor3 = accent
+glow.ImageTransparency = 0.9
+glow.ScaleType = Enum.ScaleType.Slice
+glow.SliceCenter = Rect.new(24, 24, 276, 276)
+glow.ZIndex = 0
+glow.Parent = Main
+
+local line = Instance.new("Frame")
+line.Name = "AccentLine"
+line.Size = UDim2.new(1, -16, 0, 1)
+line.Position = UDim2.new(0, 8, 0, 28)
+line.BackgroundColor3 = accent
+line.BackgroundTransparency = 0.5
+line.BorderSizePixel = 0
+line.ZIndex = 2
+line.Parent = Main
+local lineGrad = makeGradient(line, ColorSequence.new(accent), 0)
+
+local Label = Instance.new("TextLabel")
+Label.Name = "Title"
+Label.Size = UDim2.new(1, -66, 0, 18)
+Label.Position = UDim2.fromOffset(9, 5)
+Label.BackgroundTransparency = 1
+Label.Text = "TÀNG HÌNH V3"
+Label.TextSize = 13
+Label.TextXAlignment = Enum.TextXAlignment.Left
+Label.ZIndex = 3
+Label.Parent = Main
+local titleGrad = styleText(Label)
+
+local MinBtn = Instance.new("TextButton")
+MinBtn.Name = "Collapse"
+MinBtn.Size = UDim2.fromOffset(22, 18)
+MinBtn.Position = UDim2.new(1, -50, 0, 5)
+MinBtn.BackgroundColor3 = Color3.fromRGB(34, 22, 24)
+MinBtn.BorderSizePixel = 0
+MinBtn.Text = collapsed and "+" or "-"
+MinBtn.Font = Enum.Font.GothamBlack
+MinBtn.TextSize = 14
+MinBtn.TextColor3 = Color3.fromRGB(255, 235, 235)
+MinBtn.AutoButtonColor = false
+MinBtn.ZIndex = 4
+MinBtn.Parent = Main
+makeCorner(MinBtn, 6)
+makeAccentStroke(MinBtn, 1, 0.3)
+
+local Dot = Instance.new("Frame")
+Dot.Name = "StatusDot"
+Dot.AnchorPoint = Vector2.new(0.5, 0.5)
+Dot.Size = UDim2.fromOffset(10, 10)
+Dot.Position = UDim2.new(1, -15, 0, 14)
+Dot.BackgroundColor3 = Color3.fromRGB(255, 40, 40)
+Dot.BorderSizePixel = 0
+Dot.ZIndex = 3
+Dot.Parent = Main
+makeCorner(Dot, 6)
+makeStroke(Dot, 1, 0.3, Color3.fromRGB(255, 255, 255))
+
+local Body = Instance.new("Frame")
+Body.Name = "Body"
+Body.BackgroundTransparency = 1
+Body.Size = UDim2.new(1, 0, 1, -32)
+Body.Position = UDim2.fromOffset(0, 32)
+Body.Visible = not collapsed
+Body.ZIndex = 2
+Body.Parent = Main
+
+local InvisBtn = Instance.new("TextButton")
+InvisBtn.Name = "ToggleInvisibility"
+InvisBtn.Size = UDim2.new(1, -16, 0, 29)
+InvisBtn.Position = UDim2.fromOffset(8, 3)
+InvisBtn.BackgroundColor3 = offBtnColor
+InvisBtn.BackgroundTransparency = 0.02
+InvisBtn.BorderSizePixel = 0
+InvisBtn.Text = "TÀNG HÌNH: TẮT"
+InvisBtn.Font = Enum.Font.GothamBlack
+InvisBtn.TextSize = 12
+InvisBtn.AutoButtonColor = false
+InvisBtn.ZIndex = 3
+InvisBtn.Parent = Body
+makeCorner(InvisBtn, 9)
+makeAccentStroke(InvisBtn, 1, 0)
+local btnGrad = makeGradient(InvisBtn, ColorSequence.new(Color3.new(1, 1, 1)), 0)
+local btnTextGrad = styleText(InvisBtn)
+local btnScale = Instance.new("UIScale")
+btnScale.Parent = InvisBtn
+
+local halfW = (MENU_W - 16 - 4) / 2
+
+local function makeSmallBtn(name: string, x: number, y: number): TextButton
+    local b = Instance.new("TextButton")
+    b.Name = name
+    b.Size = UDim2.fromOffset(halfW, 25)
+    b.Position = UDim2.fromOffset(x, y)
+    b.BackgroundColor3 = Color3.fromRGB(30, 20, 22)
+    b.BorderSizePixel = 0
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 11
+    b.TextColor3 = Color3.fromRGB(255, 225, 225)
+    b.AutoButtonColor = false
+    b.ZIndex = 3
+    b.Parent = Body
+    makeCorner(b, 8)
+    makeAccentStroke(b, 1, 0.25)
+    return b
+end
+
+local colL = 8
+local colR = 8 + halfW + 4
+local FadeBtn = makeSmallBtn("FadeLevel", colL, 37)
+local SfxBtn = makeSmallBtn("SoundMode", colR, 37)
+local NoclipBtn = makeSmallBtn("Noclip", colL, 66)
+local ThemeBtn = makeSmallBtn("Theme", colR, 66)
+local AutoBtn = makeSmallBtn("AutoStart", colL, 95)
+local BeepBtn = makeSmallBtn("Beep", colR, 95)
+
+local Hint = Instance.new("TextLabel")
+Hint.Name = "KeyboardHint"
+Hint.Size = UDim2.new(1, -16, 0, 24)
+Hint.Position = UDim2.fromOffset(8, 124)
+Hint.BackgroundTransparency = 1
+Hint.Text = "Z: bật/tắt • K: ẩn • X: âm • C: mờ • V: xuyên • B: màu"
+Hint.TextColor3 = Color3.fromRGB(205, 160, 160)
+Hint.Font = Enum.Font.GothamMedium
+Hint.TextSize = 9
+Hint.TextWrapped = true
+Hint.TextXAlignment = Enum.TextXAlignment.Left
+Hint.TextYAlignment = Enum.TextYAlignment.Top
+Hint.ZIndex = 3
+Hint.Parent = Body
+
+local Status = Instance.new("TextLabel")
+Status.Name = "StatusText"
+Status.Size = UDim2.new(1, -16, 0, 14)
+Status.Position = UDim2.fromOffset(8, 152)
+Status.BackgroundTransparency = 1
+Status.Text = "SẴN SÀNG"
+Status.TextColor3 = Color3.fromRGB(255, 90, 90)
+Status.Font = Enum.Font.GothamBold
+Status.TextSize = 9
+Status.TextXAlignment = Enum.TextXAlignment.Left
+Status.ZIndex = 3
+Status.Parent = Body
+
+local mainScale = Instance.new("UIScale")
+mainScale.Scale = 0.92
+mainScale.Parent = Main
+
+local sound = Instance.new("Sound")
+sound.Name = "ToggleSound"
+sound.SoundId = SOUND_ID
+sound.Volume = 0.5
+sound.Parent = sg
+
+local function setStatus(text: string, color: Color3?)
+    if Status and Status.Parent then
+        Status.Text = text
+        Status.TextColor3 = color or Color3.fromRGB(255, 90, 90)
+    end
+end
+
+local function refreshButtons()
+    FadeBtn.Text = "MỜ: " .. tostring(math.floor(FADE * 100 + 0.5)) .. "%"
+    SfxBtn.Text = "ÂM: " .. tostring(SFX_MODES[sfxIndex].name)
+    NoclipBtn.Text = "XUYÊN: " .. (noclipOn and "BẬT" or "TẮT")
+    ThemeBtn.Text = "MÀU: " .. THEMES[themeIndex].name
+    AutoBtn.Text = "TỰ BẬT: " .. (autoStart and "BẬT" or "TẮT")
+    BeepBtn.Text = "BÍP: " .. (beepOn and "BẬT" or "TẮT")
+end
+
+local function applyTheme(index: number)
+    themeIndex = index
+    accent = THEMES[index].color
+    offBtnColor = scaleColor(accent, 0.27)
+    onBtnColor = scaleColor(accent, 0.59)
+    pressColor = scaleColor(accent, 0.35)
+    for _, s in ipairs(accentStrokes) do s.Color = accent end
+    glow.ImageColor3 = accent
+    line.BackgroundColor3 = accent
+    lineGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, accent),
+        ColorSequenceKeypoint.new(0.5, lightenColor(accent, 0.35)),
+        ColorSequenceKeypoint.new(1, accent),
+    })
+    mainGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, accent),
+        ColorSequenceKeypoint.new(0.2, scaleColor(accent, 0.27)),
+        ColorSequenceKeypoint.new(0.5, Color3.fromRGB(24, 24, 28)),
+        ColorSequenceKeypoint.new(0.8, scaleColor(accent, 0.27)),
+        ColorSequenceKeypoint.new(1, accent),
+    })
+    btnGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+        ColorSequenceKeypoint.new(0.5, scaleColor(accent, 0.47)),
+        ColorSequenceKeypoint.new(1, Color3.new(1, 1, 1)),
+    })
+    local textSeq = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+        ColorSequenceKeypoint.new(0.5, lightenColor(accent, 0.47)),
+        ColorSequenceKeypoint.new(1, Color3.new(1, 1, 1)),
+    })
+    titleGrad.Color = textSeq
+    btnTextGrad.Color = textSeq
+    Hint.TextColor3 = lightenColor(accent, 0.7)
+    InvisBtn.BackgroundColor3 = invisOn and onBtnColor or offBtnColor
+    refreshButtons()
+end
+
+local animClock = 0
+TrackConn(RunService.RenderStepped:Connect(function(dt)
+    if destroyed or not sg.Parent then return end
+    animClock += dt
+    local t = animClock
+    local r = (t * 42) % 360
+    titleGrad.Rotation = r
+    btnTextGrad.Rotation = (r * 0.85) % 360
+    mainGrad.Rotation = (t * 22) % 360
+    btnGrad.Rotation = (t * 34) % 360
+    lineGrad.Rotation = (t * 58) % 360
+    glow.ImageTransparency = 0.88 - (math.sin(t * 2.4) * 0.07)
+end))
+
+playTween(mainScale, TweenInfo.new(0.34, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1})
+playTween(Main, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundTransparency = 0.02})
+
+local pressInfo = TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local hoverInfo = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local releaseInfo = TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+local SMALL_IDLE = Color3.fromRGB(30, 20, 22)
+
+TrackConn(InvisBtn.MouseButton1Down:Connect(function() playTween(btnScale, pressInfo, {Scale = 0.94}) end))
+TrackConn(InvisBtn.MouseButton1Up:Connect(function() playTween(btnScale, pressInfo, {Scale = 1}) end))
+TrackConn(InvisBtn.MouseLeave:Connect(function()
+    playTween(btnScale, pressInfo, {Scale = 1})
+    playTween(InvisBtn, hoverInfo, {BackgroundTransparency = 0.02})
+end))
+TrackConn(InvisBtn.MouseEnter:Connect(function() playTween(InvisBtn, hoverInfo, {BackgroundTransparency = 0}) end))
+
+for _, b in ipairs({FadeBtn, SfxBtn, NoclipBtn, ThemeBtn, AutoBtn, BeepBtn, MinBtn}) do
+    local idle = if b == MinBtn then Color3.fromRGB(34, 22, 24) else SMALL_IDLE
+    TrackConn(b.MouseButton1Down:Connect(function() playTween(b, pressInfo, {BackgroundColor3 = pressColor}) end))
+    TrackConn(b.MouseButton1Up:Connect(function() playTween(b, releaseInfo, {BackgroundColor3 = idle}) end))
+    TrackConn(b.MouseLeave:Connect(function() playTween(b, releaseInfo, {BackgroundColor3 = idle}) end))
+end
+
+local dotPulseTween: Tween? = nil
+
+local function setVisual(on: boolean)
+    InvisBtn.Text = on and "TÀNG HÌNH: BẬT" or "TÀNG HÌNH: TẮT"
+    playTween(InvisBtn, TweenInfo.new(0.15), {
+        BackgroundColor3 = on and onBtnColor or offBtnColor,
+    })
+    playTween(Dot, TweenInfo.new(0.2), {
+        BackgroundColor3 = on and Color3.fromRGB(60, 255, 120) or Color3.fromRGB(255, 40, 40),
+    })
+    sound.PlaybackSpeed = on and 1.2 or 0.9
+    setStatus(on and "ĐANG BẬT" or "ĐÃ TẮT", on and Color3.fromRGB(90, 255, 140) or Color3.fromRGB(255, 90, 90))
+    if dotPulseTween then
+        pcall(function() (dotPulseTween :: Tween):Cancel() end)
+        dotPulseTween = nil
+    end
+    if on then
+        local pulse = TweenService:Create(Dot, TweenInfo.new(0.42, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), {Size = UDim2.fromOffset(13, 13)})
+        dotPulseTween = pulse
+        pulse:Play()
+    else
+        playTween(Dot, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Size = UDim2.fromOffset(10, 10)})
+    end
+end
+
+local function clampMain(persist: boolean?)
+    if destroyed or not Main.Parent then return end
+    local vp = sg.AbsoluteSize
+    local size = Main.AbsoluteSize
+    local rel = Main.AbsolutePosition - sg.AbsolutePosition
+    local x = math.clamp(rel.X, 4, math.max(4, vp.X - size.X - 4))
+    local y = math.clamp(rel.Y, 4, math.max(4, vp.Y - size.Y - 4))
+    if math.abs(x - rel.X) > 0.5 or math.abs(y - rel.Y) > 0.5 then
+        playTween(Main, TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Position = UDim2.fromOffset(x, y)})
+    end
+    if persist then
+        posX = math.floor(x + 0.5)
+        posY = math.floor(y + 0.5)
+        saveSettings()
+    end
+end
+
+TrackConn(UIS.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        task.delay(0.06, function() clampMain(true) end)
+    end
+end))
+
+local collapseToken = 0
+local function setCollapsed(c: boolean)
+    collapsed = c
+    collapseToken += 1
+    local token = collapseToken
+    MinBtn.Text = c and "+" or "-"
+    if c then
+        Body.Visible = false
+        playTween(Main, TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.fromOffset(MENU_W, MINI_H)})
+    else
+        playTween(Main, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.fromOffset(MENU_W, FULL_H)})
+        task.delay(0.12, function()
+            if token == collapseToken and not destroyed and not collapsed then Body.Visible = true end
+        end)
+    end
+    task.delay(0.25, function() clampMain(false) end)
+    saveSettings()
+end
+
+local sfxDist: any = nil
+local sfxPitch: any = nil
+local sfxReverb: any = nil
+
+local function ensureEffect(current: any, className: string): any
+    if current and current.Parent then return current end
+    local ok, inst = pcall(function()
+        local e = Instance.new(className)
+        e.Name = randName()
+        e.Parent = SoundService
+        return e
+    end)
+    if ok then return inst end
+    return nil
+end
+
+local function applySfx()
+    local mode = SFX_MODES[sfxIndex]
+    if mode.dist then
+        sfxDist = ensureEffect(sfxDist, "DistortionSoundEffect")
+        if sfxDist then pcall(function() sfxDist.Level = mode.dist sfxDist.Enabled = true end) end
+    elseif sfxDist and sfxDist.Parent then
+        pcall(function() sfxDist.Enabled = false end)
+    end
+    if mode.pitch then
+        sfxPitch = ensureEffect(sfxPitch, "PitchShiftSoundEffect")
+        if sfxPitch then pcall(function() sfxPitch.Octave = mode.pitch sfxPitch.Enabled = true end) end
+    elseif sfxPitch and sfxPitch.Parent then
+        pcall(function() sfxPitch.Enabled = false end)
+    end
+    if mode.reverb then
+        sfxReverb = ensureEffect(sfxReverb, "ReverbSoundEffect")
+        if sfxReverb then
+            pcall(function()
+                sfxReverb.DecayTime = 4
+                sfxReverb.Density = 1
+                sfxReverb.Diffusion = 1
+                sfxReverb.DryLevel = -2
+                sfxReverb.WetLevel = 2
+                sfxReverb.Enabled = true
+            end)
+        end
+    elseif sfxReverb and sfxReverb.Parent then
+        pcall(function() sfxReverb.Enabled = false end)
+    end
+    refreshButtons()
+end
+
+local function destroySfx()
+    for _, e in ipairs({sfxDist, sfxPitch, sfxReverb}) do
+        if e then pcall(function() e:Destroy() end) end
+    end
+    sfxDist, sfxPitch, sfxReverb = nil, nil, nil
+end
+
+local function cycleSfx()
+    sfxIndex += 1
+    if sfxIndex > #SFX_MODES then sfxIndex = 1 end
+    applySfx()
+    saveSettings()
+    setStatus("ÂM THANH: " .. tostring(SFX_MODES[sfxIndex].name), Color3.fromRGB(255, 200, 90))
+end
+
+local function applyFadeLevel(newIndex: number)
+    fadeIndex = newIndex
+    FADE = FADE_LEVELS[fadeIndex]
+    refreshButtons()
+    if invisOn then
+        for obj, props in pairs(OriginalProperties) do
+            if obj and obj.Parent and props.Transparency ~= nil then
+                pcall(function() (obj :: any).Transparency = FADE end)
+            end
+        end
+    end
+    saveSettings()
+end
+
+local function cycleFade()
+    local n = fadeIndex + 1
+    if n > #FADE_LEVELS then n = 1 end
+    applyFadeLevel(n)
+end
+
+local function cycleTheme()
+    local n = themeIndex + 1
+    if n > #THEMES then n = 1 end
+    applyTheme(n)
+    saveSettings()
+    setStatus("MÀU: " .. THEMES[n].name, lightenColor(accent, 0.3))
+end
+
+local function setNoclip(on: boolean)
+    noclipOn = on
+    if noclipConn then
+        noclipConn:Disconnect()
+        noclipConn = nil
+    end
+    if on then
+        noclipConn = RunService.Stepped:Connect(function()
+            local char = plr.Character
+            if not char or destroyed then return end
+            for _, p in ipairs(char:GetDescendants()) do
+                if p:IsA("BasePart") and p.CanCollide then
+                    if NoclipOriginal[p] == nil then NoclipOriginal[p] = true end
+                    p.CanCollide = false
+                end
+            end
+        end)
+        setStatus("XUYÊN TƯỜNG: BẬT", Color3.fromRGB(255, 200, 90))
+    else
+        for p, orig in pairs(NoclipOriginal) do
+            if p and p.Parent then pcall(function() p.CanCollide = orig end) end
+        end
+        table.clear(NoclipOriginal)
+        setStatus("XUYÊN TƯỜNG: TẮT", Color3.fromRGB(255, 120, 120))
+    end
+    refreshButtons()
+end
+
+local function bindMainFocus()
+    local char = plr.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if hrp then pcall(function() plr.ReplicationFocus = hrp end) end
+end
+
+local function clearMainFocus()
+    pcall(function() plr.ReplicationFocus = nil end)
+end
+
+local function removeExtraFocus()
+    if extraFocusPart then
+        pcall(function() plr:RemoveReplicationFocus(extraFocusPart) end)
+        pcall(function() (extraFocusPart :: Instance):Destroy() end)
+        extraFocusPart = nil
+    end
+end
+
+local function tryAddExtraFocus(position: Vector3)
+    if extraFocusSupported == false then return end
+    removeExtraFocus()
+    local part = Instance.new("Part")
+    part.Name = randName()
+    part.Anchored = true
+    part.CanCollide = false
+    part.CanQuery = false
+    part.CanTouch = false
+    part.Transparency = 1
+    part.Size = Vector3.new(1, 1, 1)
+    part.CFrame = CFrame.new(position)
+    part.Parent = workspace
+    extraFocusPart = part
+
+    local oldIdentity: number? = nil
+    local changedIdentity = false
+    local ok = pcall(function()
+        if setthreadidentity then
+            oldIdentity = (getthreadidentity and getthreadidentity()) or 2
+            setthreadidentity(8)
+            changedIdentity = true
+        end
+        plr:AddReplicationFocus(part)
+    end)
+    if changedIdentity and setthreadidentity and oldIdentity then
+        pcall(function() setthreadidentity(oldIdentity) end)
+    end
+    if not ok then
+        extraFocusSupported = false
+        pcall(function() part:Destroy() end)
+        extraFocusPart = nil
+    else
+        extraFocusSupported = true
+    end
+end
+
+local function stopWatchingParts()
+    if descConn then
+        descConn:Disconnect()
+        descConn = nil
+    end
+end
+
+local function rememberAndFade(obj: Instance)
+    if OriginalProperties[obj] then return end
+    if obj:IsA("BasePart") or obj:IsA("Decal") or obj:IsA("Texture") then
+        if obj.Name == "HumanoidRootPart" then return end
+        local props: {[string]: any} = {Transparency = (obj :: any).Transparency}
+        if obj:IsA("BasePart") then
+            props.CanQuery = obj.CanQuery
+            props.CanTouch = obj.CanTouch
+        end
+        OriginalProperties[obj] = props
+        pcall(function()
+            (obj :: any).Transparency = FADE
+            if obj:IsA("BasePart") then
+                obj.CanQuery = false
+                obj.CanTouch = false
+            end
+        end)
+    elseif obj:IsA("SelectionBox") or obj:IsA("BoxHandleAdornment") or obj:IsA("SelectionSphere") then
+        OriginalProperties[obj] = {Visible = (obj :: any).Visible}
+        pcall(function() (obj :: any).Visible = false end)
+    end
+end
+
+local function watchNewParts(char: Model)
+    stopWatchingParts()
+    descConn = char.DescendantAdded:Connect(function(obj)
+        if not invisOn or not obj.Parent or OriginalProperties[obj] then return end
+        rememberAndFade(obj)
+    end)
+end
+
+local function ApplyTransparency(char: Model?, turnOn: boolean)
+    if not char then return end
+    if turnOn then
+        table.clear(OriginalProperties)
+        for _, obj in ipairs(char:GetDescendants()) do rememberAndFade(obj) end
+        watchNewParts(char)
+    else
+        stopWatchingParts()
+        for obj, props in pairs(OriginalProperties) do
+            if obj and obj.Parent then
+                pcall(function()
+                    local o = obj :: any
+                    if props.Visible ~= nil then
+                        o.Visible = props.Visible
+                    else
+                        o.Transparency = props.Transparency
+                        if props.CanQuery ~= nil then o.CanQuery = props.CanQuery end
+                        if props.CanTouch ~= nil then o.CanTouch = props.CanTouch end
+                    end
+                end)
+            end
+        end
+        table.clear(OriginalProperties)
+    end
+end
+
+local function cleanupBodyObjects()
+    for _, obj in ipairs(BodyObjects) do
+        if obj and obj.Parent then pcall(function() obj:Destroy() end) end
+    end
+    table.clear(BodyObjects)
+end
+
+local function cancelRestoreTask()
+    if RestoreTask then
+        pcall(task.cancel, RestoreTask)
+        RestoreTask = nil
+    end
+end
+
+local function fullCleanup()
+    if activeTween then
+        pcall(function() (activeTween :: Tween):Cancel() end)
+        activeTween = nil
+    end
+    cancelRestoreTask()
+    if GhostWeld then pcall(function() (GhostWeld :: Weld):Destroy() end) GhostWeld = nil end
+    cleanupBodyObjects()
+    if GhostSeat then pcall(function() (GhostSeat :: Seat):Destroy() end) GhostSeat = nil end
+    removeExtraFocus()
+end
+
+local function returnHome(char: Model?)
+    if not inFlight then return end
+    inFlight = false
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local target = savedCF
+    if hrp and target and hrp:IsA("BasePart") and hrp.Parent then
+        pcall(function()
+            if activeTween then
+                (activeTween :: Tween):Cancel()
+                activeTween = nil
+            end
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+            hrp.CFrame = target
+        end)
+    end
+end
+
+local function applyCore(char: Model, token: number)
+    local hrp = char:WaitForChild("HumanoidRootPart", 10)
+    local humanoid = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+    if not hrp or not humanoid or not hrp:IsA("BasePart") then
+        setStatus("KHÔNG TÌM THẤY NHÂN VẬT", Color3.fromRGB(255, 180, 80))
+        return
+    end
+    local function cancelled()
+        return destroyed or token ~= toggleToken or not invisOn or not hrp.Parent or plr.Character ~= char
+    end
+    if cancelled() then return end
+
+    local originalCFrame = hrp.CFrame
+    savedCF = originalCFrame
+    local originalPosition = originalCFrame.Position
+    ApplyTransparency(char, true)
+    fullCleanup()
+    bindMainFocus()
+    tryAddExtraFocus(originalPosition)
+
+    local seatCFrame = CFrame.new(originalPosition + Vector3.new(OFFSET, OFFSET, OFFSET))
+    local seat = Instance.new("Seat")
+    seat.Name = randName()
+    seat.Anchored = false
+    seat.CanCollide = false
+    seat.CanQuery = false
+    seat.CanTouch = false
+    seat.Disabled = true
+    seat.Transparency = 1
+    seat.CFrame = seatCFrame
+    seat.AssemblyLinearVelocity = Vector3.zero
+    seat.AssemblyAngularVelocity = Vector3.zero
+    seat.Parent = workspace
+    GhostSeat = seat
+    table.insert(BodyObjects, seat)
+
+    hrp.AssemblyLinearVelocity = Vector3.zero
+    hrp.AssemblyAngularVelocity = Vector3.zero
+    inFlight = true
+    task.delay(2, function()
+        if inFlight and token == toggleToken then
+            returnHome(char)
+            setStatus("ĐÃ KHÔI PHỤC VỊ TRÍ AN TOÀN", Color3.fromRGB(255, 180, 80))
+        end
+    end)
+
+    local tween = TweenService:Create(hrp, TweenInfo.new(MOVE_TIME, Enum.EasingStyle.Linear, Enum.EasingDirection.Out), {CFrame = seatCFrame})
+    activeTween = tween
+    tween:Play()
+    local playbackState = tween.Completed:Wait()
+    if activeTween == tween then activeTween = nil end
+    if cancelled() or playbackState == Enum.PlaybackState.Cancelled then
+        returnHome(char)
+        return
+    end
+
+    pcall(function() hrp.CFrame = seatCFrame end)
+    RunService.Heartbeat:Wait()
+    if cancelled() then returnHome(char) return end
+
+    local torso = char:FindFirstChild("Torso") or char:FindFirstChild("UpperTorso") or hrp
+    if GhostSeat and hrp.Parent and torso and torso:IsA("BasePart") then
+        local weld = Instance.new("Weld")
+        weld.Part0 = GhostSeat
+        weld.Part1 = torso
+        weld.C0 = CFrame.new()
+        weld.C1 = CFrame.new()
+        weld.Parent = GhostSeat
+        GhostWeld = weld
+    end
+
+    RunService.Heartbeat:Wait()
+    if cancelled() then returnHome(char) return end
+
+    cancelRestoreTask()
+    RestoreTask = task.spawn(function()
+        task.wait(RESTORE_DELAY)
+        if token == toggleToken and invisOn and hrp.Parent and plr.Character == char then
+            pcall(function()
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+                hrp.CFrame = originalCFrame
+            end)
+            inFlight = false
+            setStatus("ĐANG TÀNG HÌNH", Color3.fromRGB(90, 255, 140))
+        end
+        RestoreTask = nil
+    end)
+end
+
+local function applyDeepInvisible(char: Model)
+    local token = toggleToken
+    applyActiveToken = token
+    applyCore(char, token)
+    if applyActiveToken == token then applyActiveToken = nil end
+end
+
+local function setState(on: boolean)
+    invisOn = on
+    _G.Dua2dev_State = on
+    toggleToken += 1
+    setVisual(on)
+end
+
+local function toggleInvis()
+    if destroyed or os.clock() - lastToggle < 0.2 then return end
+    lastToggle = os.clock()
+    local newState = not invisOn
+    setState(newState)
+    if beepOn then pcall(function() sound:Play() end) end
+    reapplyTries = 0
+    local char = plr.Character
+    if newState then
+        if char then task.spawn(applyDeepInvisible, char) end
+    else
+        returnHome(char)
+        fullCleanup()
+        clearMainFocus()
+        if char then ApplyTransparency(char, false) end
+        savedCF = nil
+        applyActiveToken = nil
+        setStatus("ĐÃ TẮT - ĐÃ KHÔI PHỤC", Color3.fromRGB(255, 120, 120))
+    end
+end
+
+_G.Dua2dev_Toggle = toggleInvis
+_G.SetInvisible = function(v)
+    local wanted = v == true
+    if wanted ~= invisOn then toggleInvis() end
+end
+_G.Dua2dev_State = false
+_G.SetInvisDistance = function(d)
+    local n = tonumber(d)
+    if n and n >= 100 and n <= 1000000 then
+        OFFSET = n
+        env.Dua2devInvisDistance = n
+    end
+end
+
+TrackConn(RunService.Heartbeat:Connect(function()
+    if not invisOn or destroyed then return end
+    local char = plr.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if hrp and plr.ReplicationFocus ~= hrp then
+        pcall(function() plr.ReplicationFocus = hrp end)
+    end
+
+    if char and applyActiveToken == nil and not inFlight and GhostSeat
+        and (not GhostSeat.Parent or (GhostWeld and not GhostWeld.Parent))
+        and os.clock() - lastReapply > 2 then
+        if reapplyTries >= 3 then
+            if reapplyTries == 3 then
+                reapplyTries += 1
+                setStatus("GAME ĐANG CHẶN - HÃY BẬT LẠI", Color3.fromRGB(255, 180, 80))
+            end
+            return
+        end
+        reapplyTries += 1
+        lastReapply = os.clock()
+        toggleToken += 1
+        setStatus("TÀNG HÌNH LẠI (" .. reapplyTries .. "/3)", Color3.fromRGB(255, 200, 90))
+        task.spawn(applyDeepInvisible, char)
+    end
+end))
+
+local function hookDied(char: Model)
+    if diedConn then
+        diedConn:Disconnect()
+        diedConn = nil
+    end
+    local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 10)
+    if hum and hum:IsA("Humanoid") then
+        diedConn = hum.Died:Connect(function()
+            fullCleanup()
+            inFlight = false
+            stopWatchingParts()
+        end)
+    end
+end
+
+TrackConn(plr.CharacterRemoving:Connect(function(char)
+    if char == plr.Character then
+        if inFlight then returnHome(char) end
+        fullCleanup()
+        stopWatchingParts()
+        table.clear(OriginalProperties)
+        table.clear(NoclipOriginal)
+        inFlight = false
+        savedCF = nil
+        applyActiveToken = nil
+    end
+end))
+
+TrackConn(plr.CharacterAdded:Connect(function(char)
+    local wasOn = invisOn
+    fullCleanup()
+    stopWatchingParts()
+    table.clear(OriginalProperties)
+    table.clear(NoclipOriginal)
+    inFlight = false
+    savedCF = nil
+    applyActiveToken = nil
+    reapplyTries = 0
+    toggleToken += 1
+
+    hookDied(char)
+    if wasOn then
+        task.wait(0.4)
+        if invisOn and char.Parent and not destroyed then
+            task.spawn(applyDeepInvisible, char)
+        end
+    end
+end))
+
+if plr.Character then
+    task.spawn(hookDied, plr.Character)
+end
+
+TrackConn(InvisBtn.MouseButton1Click:Connect(toggleInvis))
+TrackConn(FadeBtn.MouseButton1Click:Connect(cycleFade))
+TrackConn(SfxBtn.MouseButton1Click:Connect(cycleSfx))
+TrackConn(NoclipBtn.MouseButton1Click:Connect(function() setNoclip(not noclipOn) end))
+TrackConn(ThemeBtn.MouseButton1Click:Connect(cycleTheme))
+TrackConn(AutoBtn.MouseButton1Click:Connect(function()
+    autoStart = not autoStart
+    refreshButtons()
+    saveSettings()
+    setStatus("TỰ BẬT: " .. (autoStart and "BẬT" or "TẮT"), Color3.fromRGB(255, 200, 90))
+end))
+TrackConn(BeepBtn.MouseButton1Click:Connect(function()
+    beepOn = not beepOn
+    refreshButtons()
+    saveSettings()
+    setStatus("BÍP: " .. (beepOn and "BẬT" or "TẮT"), Color3.fromRGB(255, 200, 90))
+end))
+TrackConn(MinBtn.MouseButton1Click:Connect(function() setCollapsed(not collapsed) end))
+
+local menuAnimToken = 0
+local function setMenuVisible(visible: boolean)
+    menuAnimToken += 1
+    local token = menuAnimToken
+    if visible then
+        Main.Visible = true
+        mainScale.Scale = 0.94
+        Main.BackgroundTransparency = 0.16
+        playTween(mainScale, TweenInfo.new(UI_ANIM_SPEED, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1})
+        playTween(Main, TweenInfo.new(UI_ANIM_SPEED, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundTransparency = 0.02})
+    else
+        playTween(mainScale, TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {Scale = 0.94})
+        playTween(Main, TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {BackgroundTransparency = 0.2})
+        task.delay(0.17, function()
+            if token == menuAnimToken and not destroyed then Main.Visible = false end
+        end)
+    end
+end
+
+TrackConn(UIS.InputBegan:Connect(function(input, gpe)
+    if gpe or destroyed then return end
+    if input.KeyCode == Enum.KeyCode.Z then
+        toggleInvis()
+    elseif input.KeyCode == Enum.KeyCode.K then
+        menuHidden = not menuHidden
+        setMenuVisible(not menuHidden)
+    elseif input.KeyCode == Enum.KeyCode.X then
+        cycleSfx()
+    elseif input.KeyCode == Enum.KeyCode.C then
+        cycleFade()
+    elseif input.KeyCode == Enum.KeyCode.V then
+        setNoclip(not noclipOn)
+    elseif input.KeyCode == Enum.KeyCode.B then
+        cycleTheme()
+    end
+end))
+
+applyTheme(themeIndex)
+if sfxIndex > 1 then applySfx() end
+task.delay(0.5, function() clampMain(false) end)
+
+if autoStart then
+    task.delay(1, function()
+        if not destroyed and not invisOn and plr.Character then toggleInvis() end
+    end)
+end
+
+_G.Dua2devInvisCleanup = function()
+    if destroyed then return end
+    destroyed = true
+    invisOn = false
+    toggleToken += 1
+    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+    table.clear(conns)
+    if diedConn then pcall(function() (diedConn :: RBXScriptConnection):Disconnect() end) diedConn = nil end
+    if noclipConn then pcall(function() (noclipConn :: RBXScriptConnection):Disconnect() end) noclipConn = nil end
+    for p, orig in pairs(NoclipOriginal) do
+        if p and p.Parent then pcall(function() p.CanCollide = orig end) end
+    end
+    table.clear(NoclipOriginal)
+    fullCleanup()
+    destroySfx()
+    if dotPulseTween then pcall(function() (dotPulseTween :: Tween):Cancel() end) dotPulseTween = nil end
+    returnHome(plr.Character)
+    clearMainFocus()
+    if plr.Character then ApplyTransparency(plr.Character, false) end
+    savedCF = nil
+    pcall(function() sg:Destroy() end)
+    if _G.Dua2dev_Toggle == toggleInvis then _G.Dua2dev_Toggle = nil end
+    if _G.SetInvisible then _G.SetInvisible = nil end
+end
