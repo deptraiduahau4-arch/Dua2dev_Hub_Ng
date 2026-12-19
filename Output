@@ -1,0 +1,178 @@
+--!strict
+
+local Players = game:GetService("Players")
+local LogService = game:GetService("LogService")
+local StarterGui = game:GetService("StarterGui")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+if not player then
+    warn("[Dua2dev Hub] Output: LocalPlayer khong san sang.")
+    return
+end
+
+local playerGui = player:FindFirstChildOfClass("PlayerGui")
+if not playerGui then
+    playerGui = player:WaitForChild("PlayerGui", 10) :: PlayerGui?
+end
+if not playerGui then
+    warn("[Dua2dev Hub] Output: Khong tim thay PlayerGui.")
+    return
+end
+
+local env = (getgenv and getgenv()) or _G
+local stateKey = "__DUA2DEV_OUTPUT_STATE"
+local guiName = "Dua2devOutput"
+local maxLines = 16
+local lineHeight = 21
+local maxLength = 180
+local lineLifetime = 3
+
+local function notifyRoblox(message: string)
+    task.spawn(function()
+        for _ = 1, 12 do
+            local ok = pcall(function()
+                StarterGui:SetCore("SendNotification", {
+                    Title = "Dua2dev Hub",
+                    Text = message,
+                    Duration = 3,
+                })
+            end)
+            if ok then return end
+            task.wait(0.25)
+        end
+        warn("[Dua2dev Hub] Roblox notification could not be displayed.")
+    end)
+end
+
+local previous = env[stateKey]
+if type(previous) == "table" and previous.enabled == true
+    and type(previous.disable) == "function" then
+    pcall(previous.disable)
+    env[stateKey] = nil
+    notifyRoblox("Output Đã Tắt")
+    return
+elseif previous ~= nil then
+    if type(previous) == "table" and type(previous.disable) == "function" then
+        pcall(previous.disable)
+    end
+    env[stateKey] = nil
+end
+
+local existingGui = playerGui:FindFirstChild(guiName)
+if existingGui then existingGui:Destroy() end
+
+local state = {
+    enabled = true,
+    connections = {} :: {RBXScriptConnection},
+    gui = nil :: ScreenGui?,
+    list = nil :: Frame?,
+    order = 0,
+}
+env[stateKey] = state
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = guiName
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.DisplayOrder = 999999
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = playerGui
+state.gui = screenGui
+
+local list = Instance.new("Frame")
+list.Name = "OutputLines"
+list.AnchorPoint = Vector2.new(0.5, 0)
+list.Position = UDim2.new(0.5, 0, 0.055, 0)
+list.Size = UDim2.new(0.94, 0, 0, maxLines * lineHeight)
+list.BackgroundTransparency = 1
+list.BorderSizePixel = 0
+list.ClipsDescendants = true
+list.Parent = screenGui
+state.list = list
+
+local sizeConstraint = Instance.new("UISizeConstraint")
+sizeConstraint.MaxSize = Vector2.new(700, maxLines * lineHeight)
+sizeConstraint.Parent = list
+
+local layout = Instance.new("UIListLayout")
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.VerticalAlignment = Enum.VerticalAlignment.Top
+layout.Padding = UDim.new(0, 0)
+layout.Parent = list
+
+local function addLine(rawMessage: string)
+    if not state.enabled or not state.list or rawMessage == "" then return end
+
+    local message = rawMessage:gsub("[%c]", " "):gsub("%s+", " ")
+    if #message > maxLength then
+        message = message:sub(1, maxLength - 3) .. "..."
+    end
+
+    local labels = {}
+    for _, child in ipairs(list:GetChildren()) do
+        if child:IsA("TextLabel") then table.insert(labels, child) end
+    end
+    if #labels >= maxLines then
+        table.sort(labels, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
+        if labels[1] then labels[1]:Destroy() end
+    end
+
+    state.order += 1
+    local label = Instance.new("TextLabel")
+    label.Name = "OutputLine"
+    label.LayoutOrder = state.order
+    label.Size = UDim2.new(1, 0, 0, lineHeight)
+    label.BackgroundTransparency = 1
+    label.BorderSizePixel = 0
+    label.Font = Enum.Font.GothamBold
+    label.Text = message
+    label.TextColor3 = Color3.fromRGB(255, 35, 45)
+    label.TextSize = 15
+    label.TextWrapped = false
+    label.TextXAlignment = Enum.TextXAlignment.Center
+    label.TextYAlignment = Enum.TextYAlignment.Center
+    label.TextTruncate = Enum.TextTruncate.AtEnd
+    label.Parent = list
+
+    task.delay(lineLifetime, function()
+        if not label.Parent then return end
+        local fade = TweenService:Create(label, TweenInfo.new(0.12), {TextTransparency = 1})
+        fade:Play()
+        fade.Completed:Wait()
+        if label.Parent then label:Destroy() end
+    end)
+end
+
+local function onMessage(message: string, messageType: Enum.MessageType)
+    if not state.enabled or message == "" then return end
+    if message:find("[Dua2dev Hub] Output:", 1, true) then return end
+    if messageType == Enum.MessageType.MessageError then
+        message = "Loi: " .. message
+    elseif messageType == Enum.MessageType.MessageWarning then
+        message = "Canh Bao: " .. message
+    end
+    addLine(message)
+end
+
+table.insert(state.connections, LogService.MessageOut:Connect(onMessage))
+
+function state.disable()
+    if not state.enabled then return end
+    state.enabled = false
+
+    for _, connection in ipairs(state.connections) do
+        pcall(function() connection:Disconnect() end)
+    end
+    table.clear(state.connections)
+
+    if state.gui then
+        pcall(function() state.gui:Destroy() end)
+        state.gui = nil
+        state.list = nil
+    end
+end
+
+notifyRoblox("Output Đã Bật")
+addLine("Dua2dev Hub: Output Đã Bật")
+print("[Dua2dev Hub] Output: Đã Bật")
