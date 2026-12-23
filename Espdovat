@@ -1,0 +1,253 @@
+--!strict
+-- Dua2dev ESP Tuong Tac Pro - Fixed Toggle
+-- Execute 1: Bat | Execute 2: Tat | Execute 3: Bat lai
+
+local Players = game:GetService("Players")
+local StarterGui = game:GetService("StarterGui")
+local Workspace = game:GetService("Workspace")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local GUI_NAME = "__Dua2dev_InteractESP_Pro"
+local FOLDER_NAME = "__Dua2dev_InteractESP_Visuals"
+
+local function notify(message: string)
+    task.spawn(function()
+        for _ = 1, 10 do
+            local success = pcall(function()
+                StarterGui:SetCore("SendNotification", {
+                    Title = "Dua2dev Hub",
+                    Text = message,
+                    Duration = 3,
+                })
+            end)
+
+            if success then
+                return
+            end
+
+            task.wait(0.5)
+        end
+    end)
+end
+
+-- Execute lai: huy phien cu va don toan bo ESP
+local oldGui = playerGui:FindFirstChild(GUI_NAME)
+
+if oldGui then
+    oldGui:Destroy()
+
+    local oldFolder = Workspace:FindFirstChild(FOLDER_NAME)
+    if oldFolder then
+        oldFolder:Destroy()
+    end
+
+    notify("Dua2dev Hub Đã Tắt")
+    return
+end
+
+-- Don du lieu con sot tu phien truoc
+local staleFolder = Workspace:FindFirstChild(FOLDER_NAME)
+if staleFolder then
+    staleFolder:Destroy()
+end
+
+local controller = Instance.new("ScreenGui")
+controller.Name = GUI_NAME
+controller.ResetOnSpawn = false
+controller.Parent = playerGui
+
+local visuals = Instance.new("Folder")
+visuals.Name = FOLDER_NAME
+visuals.Parent = Workspace
+
+local enabled = true
+local shuttingDown = false
+
+local highlights: {[Instance]: Highlight} = {}
+local connections: {RBXScriptConnection} = {}
+local pending: {[Instance]: boolean} = {}
+
+local function connect(
+    signal: RBXScriptSignal,
+    callback: (...any) -> ()
+)
+    local connection = signal:Connect(callback)
+    table.insert(connections, connection)
+    return connection
+end
+
+local function disconnectAll()
+    for _, connection in ipairs(connections) do
+        connection:Disconnect()
+    end
+
+    table.clear(connections)
+end
+
+local function clearESP()
+    for target, highlight in pairs(highlights) do
+        highlights[target] = nil
+
+        pcall(function()
+            highlight:Destroy()
+        end)
+    end
+
+    table.clear(pending)
+end
+
+local function cleanup()
+    if shuttingDown then
+        return
+    end
+
+    shuttingDown = true
+    enabled = false
+
+    disconnectAll()
+    clearESP()
+
+    pcall(function()
+        visuals:Destroy()
+    end)
+end
+
+local function isInteractable(obj: Instance): boolean
+    if obj:IsA("ProximityPrompt") then
+        return obj.Enabled
+    end
+
+    return obj:IsA("ClickDetector")
+        or obj:IsA("TouchTransmitter")
+end
+
+local function getTarget(obj: Instance): Instance?
+    local current: Instance? = obj.Parent
+    local nearestPart: BasePart? = nil
+
+    while current and current ~= Workspace do
+        if current:IsA("Model") then
+            return current
+        end
+
+        if current:IsA("BasePart") and not nearestPart then
+            nearestPart = current
+        end
+
+        current = current.Parent
+    end
+
+    return nearestPart
+end
+
+local function removeESP(target: Instance)
+    local highlight = highlights[target]
+    if not highlight then
+        return
+    end
+
+    highlights[target] = nil
+    highlight:Destroy()
+end
+
+local function addESP(obj: Instance)
+    if not enabled or shuttingDown then
+        return
+    end
+
+    if not obj:IsDescendantOf(Workspace)
+        or not isInteractable(obj) then
+        return
+    end
+
+    local target = getTarget(obj)
+    if not target then
+        return
+    end
+
+    local existing = highlights[target]
+    if existing then
+        if existing.Parent then
+            return
+        end
+
+        highlights[target] = nil
+    end
+
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "Dua2dev_ESP"
+    highlight.Adornee = target
+    highlight.FillColor = Color3.fromRGB(255, 45, 45)
+    highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+    highlight.FillTransparency = 0.72
+    highlight.OutlineTransparency = 0
+    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    highlight.Parent = visuals
+
+    highlights[target] = highlight
+end
+
+local function queueScan(obj: Instance)
+    if pending[obj] or shuttingDown then
+        return
+    end
+
+    pending[obj] = true
+
+    task.defer(function()
+        pending[obj] = nil
+
+        if enabled and not shuttingDown and obj.Parent then
+            addESP(obj)
+        end
+    end)
+end
+
+local function scanWorkspace()
+    local scanned = 0
+
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        if not enabled or shuttingDown then
+            return
+        end
+
+        if isInteractable(obj) then
+            addESP(obj)
+        end
+
+        scanned += 1
+
+        if scanned % 300 == 0 then
+            task.wait()
+        end
+    end
+end
+
+connect(Workspace.DescendantAdded, function(obj)
+    if isInteractable(obj) then
+        queueScan(obj)
+    end
+end)
+
+connect(Workspace.DescendantRemoving, function(obj)
+    if highlights[obj] then
+        removeESP(obj)
+    end
+
+    task.defer(function()
+        if shuttingDown then
+            return
+        end
+
+        if not obj:IsDescendantOf(Workspace) then
+            removeESP(obj)
+        end
+    end)
+end)
+
+connect(controller.Destroying, cleanup)
+
+notify("Dua2dev Hub Đã Bật")
+task.spawn(scanWorkspace)
